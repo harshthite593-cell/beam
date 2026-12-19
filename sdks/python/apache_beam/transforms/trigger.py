@@ -794,6 +794,11 @@ class Repeatedly(TriggerFn):
 class _ParallelTriggerFn(TriggerFn, metaclass=ABCMeta):
   def __init__(self, *triggers):
     self.triggers = triggers
+    # The time domain of the most recent should_fire call.  on_fire needs it to
+    # re-evaluate the subtriggers in the time domain that caused this trigger
+    # to fire.  It defaults to WATERMARK so that on_fire is well defined even
+    # if it is called without a preceding should_fire.
+    self._time_domain = TimeDomain.WATERMARK
 
   def __repr__(self):
     return '%s(%s)' % (
@@ -887,7 +892,7 @@ class AfterAny(_ParallelTriggerFn):
   def on_fire(self, watermark, window, context):
     for ix, trigger in enumerate(self.triggers):
       nested_context = self._sub_context(context, ix)
-      if trigger.should_fire(TimeDomain.WATERMARK,
+      if trigger.should_fire(self._time_domain,
                              watermark,
                              window,
                              nested_context):
@@ -908,7 +913,7 @@ class AfterAll(_ParallelTriggerFn):
   def on_fire(self, watermark, window, context):
     for ix, trigger in enumerate(self.triggers):
       nested_context = self._sub_context(context, ix)
-      if trigger.should_fire(TimeDomain.WATERMARK,
+      if trigger.should_fire(self._time_domain,
                              watermark,
                              window,
                              nested_context):
@@ -1020,7 +1025,7 @@ class OrFinally(_ParallelTriggerFn):
     finished = []
     for ix, trigger in enumerate(self.triggers):
       nested_context = self._sub_context(context, ix)
-      if trigger.should_fire(TimeDomain.WATERMARK,
+      if trigger.should_fire(self._time_domain,
                              watermark,
                              window,
                              nested_context):

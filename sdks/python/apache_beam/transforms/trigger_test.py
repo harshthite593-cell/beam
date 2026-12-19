@@ -717,6 +717,72 @@ class TriggerPipelineTest(unittest.TestCase):
 
       assert_that(results, equal_to(expected))
 
+  def test_or_finally_processing_time_finishes_window(self):
+    # The processing time subtrigger of a parallel trigger must be seen in the
+    # REAL_TIME time domain by OrFinally.on_fire, otherwise the window never
+    # finishes and later elements keep producing (non-final) panes.
+    test_options = PipelineOptions(
+        flags=['--streaming', '--allow_unsafe_triggers'])
+    with TestPipeline(options=test_options) as p:
+      # yapf: disable
+      test_stream = (TestStream()
+                     .advance_watermark_to(0)
+                     .advance_processing_time(1).add_elements([('key', 0)])
+                     .advance_processing_time(2).add_elements([('key', 1)])
+                     .advance_processing_time(2).add_elements([('key', 2)])
+                     .advance_watermark_to(100)
+                     .advance_watermark_to_infinity())
+      # yapf: enable
+
+      panes = (
+          p
+          | test_stream
+          | beam.WindowInto(
+              FixedWindows(100),
+              trigger=trigger.OrFinally(
+                  Repeatedly(AfterCount(2)), AfterProcessingTime(2)),
+              accumulation_mode=AccumulationMode.DISCARDING)
+          | beam.GroupByKey()
+          | beam.Map(lambda kv: kv[1])
+          | beam.Map(
+              lambda values, pane_info=beam.DoFn.PaneInfoParam:
+              (values, pane_info.is_last)))
+
+      # The processing time trigger fires on the first element, which finishes
+      # the window, so the later elements are dropped.
+      assert_that(panes, equal_to([([0], True)]))
+
+  def test_or_finally_repeatedly_processing_time_resets(self):
+    # After a processing time subtrigger fires, the enclosing Repeatedly must
+    # reset it so that it sets a new timer for subsequent elements.
+    test_options = PipelineOptions(flags=['--streaming'])
+    with TestPipeline(options=test_options) as p:
+      # yapf: disable
+      test_stream = (TestStream()
+                     .advance_watermark_to(0)
+                     .advance_processing_time(1).add_elements([('key', 0)])
+                     .advance_processing_time(2).add_elements([('key', 1)])
+                     .advance_processing_time(2).add_elements([('key', 2)])
+                     .advance_watermark_to(100)
+                     .advance_watermark_to_infinity())
+      # yapf: enable
+
+      panes = (
+          p
+          | test_stream
+          | beam.WindowInto(
+              FixedWindows(100),
+              trigger=trigger.OrFinally(
+                  Repeatedly(AfterProcessingTime(2)), AfterWatermark()),
+              accumulation_mode=AccumulationMode.DISCARDING)
+          | beam.GroupByKey()
+          | beam.Map(lambda kv: kv[1])
+          | beam.Map(
+              lambda values, pane_info=beam.DoFn.PaneInfoParam:
+              (values, pane_info.is_last)))
+
+      assert_that(panes, equal_to([([0], False), ([1], False), ([2], True)]))
+
   def test_after_count(self):
     test_options = PipelineOptions(flags=['--allow_unsafe_triggers'])
     with TestPipeline(options=test_options) as p:
